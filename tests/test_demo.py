@@ -4,6 +4,7 @@ from httpx import ASGITransport, AsyncClient
 from main import app
 from app.core.config import settings
 from app.core.security import SovereignAuth
+from app.services.observability import ObservabilityService
 from app.schemas.dataset import DatasetMetadata
 import time
 
@@ -32,6 +33,15 @@ async def mock_valid_dataset(dataset_id: str):
         compatibility="COMPATIBLE",
         provenance="MDU"
     )
+
+
+
+@pytest.fixture(autouse=True)
+def acknowledge_audit_writes(monkeypatch):
+    async def acknowledge(*args, **kwargs):
+        return True
+
+    monkeypatch.setattr(ObservabilityService, "log_to_bucket", acknowledge)
 
 
 @pytest.mark.asyncio

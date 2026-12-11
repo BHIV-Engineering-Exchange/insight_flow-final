@@ -17,7 +17,7 @@ The **Bucket** microservice is an independent, dedicated audit persistence servi
 InsightFlow enforces access control and dataset safety. For strict governance, compliance, and tamper-resistant auditability, every enforcement evaluation (`ALLOW` or `DENY`) must produce an immutable audit trail.
 By delegating audit storage to the independent Bucket service:
 - Audit records are decoupled from the lifecycle of the enforcement agent.
-- Audit storage failures or network hiccups do **not** unnecessarily crash the enforcement pipeline (fail-safe audit logging).
+- An allow response requires an acknowledged Bucket write. A missing acknowledgment returns HTTP `503` with the decision ID.
 - Audit logs can be independently inspected, queried, and verified by external auditors, security tooling, or downstream services like Karma Tracker.
 
 ### 3. Bucket API Endpoints
@@ -40,6 +40,7 @@ The Bucket service accepts and preserves the full InsightFlow audit schema:
   "reason": "Valid identity, dataset metadata validated, and policy compliance",
   "identity": "admin",
   "context": {
+    "decision_id": "c0c2c4f2-d76b-4ee2-93f3-da6145811801",
     "method": "POST",
     "path": "/enforce",
     "ip": "127.0.0.1",
@@ -58,13 +59,14 @@ The Bucket service accepts and preserves the full InsightFlow audit schema:
 - **InsightFlow Audit Target**: `http://bucket:9000/audit` (inside Docker) or `http://localhost:9000/audit` (local host).
 
 ### 6. Docker Architecture & Persistence
-The multi-container stack configured in `docker-compose.yml` comprises:
+The checked-in `docker-compose.yml` starts two services.
 1. `insightflow` (FastAPI, port `8000`): Policy enforcement and observability client.
 2. `mock_mdu` (FastAPI, port `8001`): Metadata Discovery Unit mock for dataset trust checks.
-3. `bucket` (FastAPI, port `9000`): Audit persistence microservice.
+
+Run the Bucket service separately and set `BUCKET_ENDPOINT` to its reachable `/audit` URL. Use a named volume or durable storage for its database.
 
 **Storage Persistence**:
-Bucket persists data to `/app/data/bucket.db` backed by a named Docker volume `bucket_data`. Even when containers are stopped, removed, or rebuilt, audit history remains intact.
+Mount durable storage at `/app/data` to retain `bucket.db` across container restarts and replacements.
 
 ### 7. Environment Variables
 
@@ -73,9 +75,13 @@ Bucket persists data to `/app/data/bucket.db` backed by a named Docker volume `b
 | `BUCKET_ENDPOINT` | `http://localhost:9000/audit` | `http://bucket:9000/audit` | Audit dispatch endpoint used by `ObservabilityService` |
 | `BUCKET_TIMEOUT` | `3` | `3` | Connection/read timeout in seconds for Bucket calls |
 | `BUCKET_AUTH_TOKEN` | `None` | `None` | Optional Bearer token for authenticated audit writes |
+| `INSIGHTFLOW_ENDPOINT` | `https://insightflow.bhiv.local/events` | Configured per deployment | Set to the consolidated `/telemetry/ingest` URL to write a correlated Flow event |
+| `INSIGHTFLOW_INGESTION_TOKEN` | `None` | Deployment secret | Use the consolidated service's `INGESTION_TOKEN` when sending to `/telemetry/ingest` |
 | `BUCKET_DB_PATH` | `data/bucket.db` | `/app/data/bucket.db` | Path to SQLite audit database |
 | `HOST` | `0.0.0.0` | `0.0.0.0` | Listening host for Bucket service |
 | `PORT` | `9000` | `9000` | Listening port for Bucket service |
+
+When consolidated telemetry is configured, its write must also be acknowledged before an allow response is returned. The response decision ID matches the Flow artifact and `context.decision_id` in the SQLite audit record.
 
 ---
 
@@ -118,7 +124,7 @@ docker compose ps
 ## Verification & Testing
 
 ### 1. Run Automated Test Suite
-Run the comprehensive 16-test suite covering Bucket endpoints, validation, SQLite persistence, and InsightFlow integration:
+Run the test suite covering Bucket endpoints, validation, SQLite persistence, and InsightFlow integration.
 
 ```bash
 # Run all tests

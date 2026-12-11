@@ -3,6 +3,7 @@ import time
 import uuid
 import json
 import logging
+from datetime import datetime, timezone
 from typing import Any, Dict
 from app.core.config import settings
 from app.schemas.dataset import DatasetMetadata
@@ -11,12 +12,12 @@ logger = logging.getLogger(__name__)
 
 class ObservabilityService:
     @staticmethod
-    async def emit_insightflow_event(decision: str, reason: str, metadata: Dict[str, Any]):
+    async def emit_insightflow_event(decision: str, reason: str, metadata: Dict[str, Any]) -> bool:
         """
         Emits structured decision events consumable by InsightFlow.
         Fields: decision, decision_id, latency, reason, timestamp
         """
-        event_id = str(uuid.uuid4())
+        event_id = metadata.get("decision_id") or str(uuid.uuid4())
         start_time = metadata.get("start_time", time.time())
         latency = (time.time() - start_time) * 1000  # ms
         
@@ -33,12 +34,27 @@ class ObservabilityService:
         # LOGGING (No secrets, no tokens)
         logger.info(f"InsightFlow Event: {json.dumps(payload)}")
         
+        headers = {}
+        if settings.require_telemetry_delivery and not settings.INSIGHTFLOW_INGESTION_TOKEN:
+            logger.error("InsightFlow ingestion token is missing for decision %s", event_id)
+            return False
+        if settings.INSIGHTFLOW_INGESTION_TOKEN:
+            headers["X-Insight-Token"] = settings.INSIGHTFLOW_INGESTION_TOKEN
+            payload.update(
+                event_type="decision.made",
+                client_id=payload["subject"] or "unknown",
+                enforcer="insightflow-final",
+                timestamp=datetime.fromtimestamp(payload["timestamp"], timezone.utc).isoformat(),
+            )
+
         try:
             async with httpx.AsyncClient(timeout=2.0) as client:
-                # In mock/demo environment, this might be a no-op or log-only
-                await client.post(settings.INSIGHTFLOW_ENDPOINT, json=payload)
-        except Exception as e:
-            logger.warning(f"Could not reach InsightFlow: {e}")
+                response = await client.post(settings.INSIGHTFLOW_ENDPOINT, json=payload, headers=headers)
+                response.raise_for_status()
+                return True
+        except httpx.HTTPError as exc:
+            logger.warning("InsightFlow delivery failed for %s: %s", event_id, exc)
+            return False
 
     @staticmethod
     async def log_dataset_validation(dataset_meta: DatasetMetadata, decision: str, metadata: Dict[str, Any]):
@@ -62,11 +78,10 @@ class ObservabilityService:
         logger.info(f"MDU Validation Event: {json.dumps(event)}")
 
     @staticmethod
-    async def log_to_bucket(decision: str, reason: str, request_data: Dict[str, Any], payload: Dict[str, Any]):
+    async def log_to_bucket(decision: str, reason: str, request_data: Dict[str, Any], payload: Dict[str, Any]) -> bool:
         """
         Writes telemetry and audit events to approved Bucket interface.
         Ensures no raw JWTs or secrets are written.
-        Handles network errors and timeouts gracefully without crashing enforcement flow.
         """
         audit_entry = {
             "audit_id": str(uuid.uuid4()),
@@ -76,6 +91,7 @@ class ObservabilityService:
             "reason": reason,
             "identity": payload.get("sub"),  # Claim from validated JWT
             "context": {
+                "decision_id": request_data.get("decision_id"),
                 "method": request_data.get("method"),
                 "path": request_data.get("path"),
                 "ip": request_data.get("ip"),
@@ -94,27 +110,11 @@ class ObservabilityService:
         try:
             async with httpx.AsyncClient(timeout=float(timeout_seconds)) as client:
                 response = await client.post(settings.BUCKET_ENDPOINT, json=audit_entry, headers=headers)
-                if response.is_success:
-                    logger.info(
-                        f"Audit event successfully posted to Bucket: {audit_entry['audit_id']} "
-                        f"(HTTP {response.status_code})"
-                    )
-                else:
-                    logger.error(
-                        f"Bucket rejected audit event {audit_entry['audit_id']}: "
-                        f"HTTP {response.status_code} - {response.text}"
-                    )
-        except httpx.TimeoutException as te:
-            logger.error(
-                f"Bucket connection timed out after {timeout_seconds}s for audit {audit_entry['audit_id']}: {te}"
-            )
-        except httpx.ConnectError as ce:
-            logger.error(
-                f"Failed to connect to Bucket endpoint ({settings.BUCKET_ENDPOINT}): {ce}"
-            )
-        except Exception as e:
-            # Audit is critical. If Bucket is down, we log locally but alert.
-            logger.error(f"CRITICAL: Failed to write to Bucket: {e}. Entry: {json.dumps(audit_entry)}")
+                response.raise_for_status()
+                return True
+        except httpx.HTTPError as exc:
+            logger.error("Bucket delivery failed for %s: %s", audit_entry["audit_id"], exc)
+            return False
 
     @staticmethod
     def cleanup_payload(payload: Dict[str, Any]) -> Dict[str, Any]:

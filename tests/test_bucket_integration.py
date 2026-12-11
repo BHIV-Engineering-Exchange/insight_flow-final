@@ -108,6 +108,7 @@ async def test_end_to_end_insightflow_to_bucket_flow(tmp_path, monkeypatch):
         assert matched_event["action"] == "ENFORCE"
         assert matched_event["context"]["resource"] == "confidential_data"
         assert matched_event["context"]["dataset_id"] == "BHIV-DS-GOVERNANCE-MUTATION-LOGS-001"
+        assert matched_event["context"]["decision_id"] == decision_data["decision_id"]
 
         # 6. Retrieve specific event via GET /audit/{audit_id}
         audit_id = matched_event["audit_id"]
@@ -119,11 +120,11 @@ async def test_end_to_end_insightflow_to_bucket_flow(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_bucket_unavailable_resilience(monkeypatch):
-    """
-    Verify that when the Bucket service is completely unavailable (connection error / timeout),
-    InsightFlow logs the critical failure clearly but does NOT crash the decision request.
-    """
+@pytest.mark.parametrize(("telemetry_path", "expected_error"), [
+    ("/legacy/events", "Audit storage unavailable"),
+    ("/telemetry/ingest", "Decision telemetry unavailable"),
+])
+async def test_missing_decision_evidence_returns_service_unavailable(monkeypatch, telemetry_path, expected_error):
     # Mock Auth & MDU
     monkeypatch.setattr(SovereignAuth, "get_jwks", MockJWKS.get_mock_jwks)
     monkeypatch.setattr("jose.jwt.decode", lambda *args, **kwargs: {
@@ -138,6 +139,8 @@ async def test_bucket_unavailable_resilience(monkeypatch):
     # Point to an unroutable port with small timeout
     monkeypatch.setattr(settings, "BUCKET_ENDPOINT", "http://127.0.0.1:19999/audit")
     monkeypatch.setattr(settings, "BUCKET_TIMEOUT", 0.5)
+    monkeypatch.setattr(settings, "INSIGHTFLOW_ENDPOINT", "http://127.0.0.1:19999" + telemetry_path)
+    monkeypatch.setattr(settings, "INSIGHTFLOW_INGESTION_TOKEN", None)
 
     async with AsyncClient(transport=ASGITransport(app=insightflow_app), base_url="http://test") as if_client:
         response = await if_client.post(
@@ -145,6 +148,5 @@ async def test_bucket_unavailable_resilience(monkeypatch):
             headers={"Authorization": "Bearer valid_token"}
         )
 
-    # The request must succeed despite Bucket being down
-    assert response.status_code == 200
-    assert response.json()["status"] == "ALLOW"
+    assert response.status_code == 503
+    assert response.json()["detail"]["message"] == expected_error

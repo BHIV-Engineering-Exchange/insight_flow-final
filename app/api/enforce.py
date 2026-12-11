@@ -1,8 +1,10 @@
 from fastapi import APIRouter, Depends, Request, HTTPException, status
 from typing import Dict, Any
 import time
+from uuid import uuid4
 
 from app.core.security import SovereignAuth
+from app.core.config import settings
 from app.schemas.dataset import DatasetMetadata
 from app.services.mdu import MDUService
 from app.services.observability import ObservabilityService
@@ -39,6 +41,7 @@ async def enforce(request: Request, payload: Dict[str, Any] = Depends(SovereignA
         )
 
     obs_metadata = {
+        "decision_id": str(uuid4()),
         "start_time": start_time,
         "sub": payload.get("sub"),
         "resource": resource,
@@ -67,7 +70,6 @@ async def enforce(request: Request, payload: Dict[str, Any] = Depends(SovereignA
                 await ObservabilityService.emit_insightflow_event("DENY", reason, obs_metadata)
                 await ObservabilityService.log_to_bucket("DENY", reason, obs_metadata, payload)
                 raise HTTPException(status_code=403, detail=reason)
-            REPLAY_CACHE[jti] = time.time()
 
         # 2. Rate Limiting (Mock)
         now = time.time()
@@ -83,18 +85,35 @@ async def enforce(request: Request, payload: Dict[str, Any] = Depends(SovereignA
 
         history.append(now)
         RATE_LIMITS[user_key] = history
+        if jti:
+            REPLAY_CACHE[jti] = now
 
         # 3. Final Decision
         decision = "ALLOW"
         reason = "Valid identity, dataset metadata validated, and policy compliance"
 
-        # Telemetry & Audit
-        await ObservabilityService.emit_insightflow_event(decision, reason, obs_metadata)
-        await ObservabilityService.log_to_bucket(decision, reason, obs_metadata, payload)
+        # Keep an in-flight replay reservation until the required writes finish.
+        evidence_synced = False
+        try:
+            telemetry_synced = await ObservabilityService.emit_insightflow_event(decision, reason, obs_metadata)
+            if settings.require_telemetry_delivery and not telemetry_synced:
+                raise HTTPException(status_code=503, detail={
+                    "message": "Decision telemetry unavailable", "decision_id": obs_metadata["decision_id"],
+                })
+            if not await ObservabilityService.log_to_bucket(decision, reason, obs_metadata, payload):
+                raise HTTPException(status_code=503, detail={
+                    "message": "Audit storage unavailable", "decision_id": obs_metadata["decision_id"],
+                })
+            evidence_synced = True
+        finally:
+            if not evidence_synced:
+                if jti:
+                    REPLAY_CACHE.pop(jti, None)
+                RATE_LIMITS[user_key] = [request_time for request_time in RATE_LIMITS[user_key] if request_time != now]
 
         return {
             "status": decision,
-            "decision_id": str(time.time()),
+            "decision_id": obs_metadata["decision_id"],
             "principal": payload.get("sub"),
             "resource": resource,
             "dataset_id": dataset_meta.dataset_id,

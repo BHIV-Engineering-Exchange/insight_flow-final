@@ -1,3 +1,4 @@
+from urllib.parse import urlsplit
 from pydantic_settings import BaseSettings
 from pydantic import Field
 from typing import Optional, List
@@ -25,6 +26,12 @@ class Settings(BaseSettings):
     
     # InsightFlow Settings (Telemetry)
     INSIGHTFLOW_ENDPOINT: str = Field(default="https://insightflow.bhiv.local/events", description="InsightFlow telemetry endpoint")
+    INSIGHTFLOW_INGESTION_TOKEN: Optional[str] = Field(default=None, description="Token for the consolidated InsightFlow ingestion API")
+
+    @property
+    def require_telemetry_delivery(self) -> bool:
+        path = urlsplit(self.INSIGHTFLOW_ENDPOINT).path.rstrip("/")
+        return bool(self.INSIGHTFLOW_INGESTION_TOKEN) or path == "/telemetry/ingest"
     
     # Security Policy
     RATE_LIMIT_WINDOWS_SEC: int = 60
