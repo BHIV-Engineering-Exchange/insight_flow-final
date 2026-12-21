@@ -200,6 +200,15 @@ jobs:
               echo ""
               echo "InsightFlow health check passed."
 
+              # Verify the deployed client and authenticated read path without writing test events.
+              docker exec insightflow python -c '
+          import json, os, urllib.request
+          assert os.environ["INSIGHT_CLIENT_ID"] == "text_risk_scoring_service"
+          req = urllib.request.Request("http://127.0.0.1:8000/telemetry?limit=1",
+              headers={"X-Insight-Token": os.environ["INSIGHTFLOW_TOKEN"]})
+          with urllib.request.urlopen(req, timeout=10) as response:
+              assert isinstance(json.load(response)["events"], list)
+          '
               HEALTHY=1
 
               break
@@ -329,8 +338,11 @@ jobs:
 
           set -euo pipefail
 
+          umask 077
           cat > "${{ env.DEPLOY_DIR }}/.env" <<'ENVFILE'
           ${{ secrets.INSIGHTFLOW_ENV_FILE }}
+          INSIGHTFLOW_TOKEN=${{ secrets.INSIGHTFLOW_TOKEN }}
+          INSIGHT_CLIENT_ID=text_risk_scoring_service
           ENVFILE
 
           chmod 600 "${{ env.DEPLOY_DIR }}/.env"
@@ -542,7 +554,8 @@ jobs:
             if curl -fsS \
               --max-time 10 \
               http://127.0.0.1:8122/health \
-              >/tmp/insightflow-health.json; then
+              >/tmp/insightflow-health.json && \
+              curl -fsS --max-time 10 http://127.0.0.1:8122/ready; then
 
 
               echo "InsightFlow health endpoint responded."
