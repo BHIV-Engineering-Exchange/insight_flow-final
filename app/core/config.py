@@ -1,5 +1,5 @@
 from pydantic_settings import BaseSettings
-from pydantic import Field
+from pydantic import Field, SecretStr
 from typing import Optional, List
 
 class Settings(BaseSettings):
@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     BUCKET_TIMEOUT: int = Field(default=3, description="HTTP timeout seconds for Bucket requests")
     
     # InsightFlow Settings (Telemetry)
+    INSIGHTFLOW_TOKEN: SecretStr = SecretStr("")
+    INSIGHT_CLIENT_ID: str = "text_risk_scoring_service"
+    TELEMETRY_BUCKET_ENDPOINT: Optional[str] = None
     INSIGHTFLOW_ENDPOINT: str = Field(default="https://insightflow.bhiv.local/events", description="InsightFlow telemetry endpoint")
     
     # Security Policy

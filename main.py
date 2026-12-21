@@ -1,7 +1,7 @@
 from fastapi import FastAPI, HTTPException, status
 from app.auth import create_access_token
 from app.core.config import settings
-from app.api import enforce
+from app.api import enforce, telemetry
 import logging
 
 # Logging
@@ -24,6 +24,7 @@ fake_user = {
 }
 
 # Routes
+app.include_router(telemetry.router, tags=["Telemetry"])
 app.include_router(enforce.router, tags=["Enforcement"])
 
 
