@@ -200,15 +200,6 @@ jobs:
               echo ""
               echo "InsightFlow health check passed."
 
-              # Verify the deployed client and authenticated read path without writing test events.
-              docker exec insightflow python -c '
-          import json, os, urllib.request
-          assert os.environ["INSIGHT_CLIENT_ID"] == "text_risk_scoring_service"
-          req = urllib.request.Request("http://127.0.0.1:8000/telemetry?limit=1",
-              headers={"X-Insight-Token": os.environ["INSIGHTFLOW_TOKEN"]})
-          with urllib.request.urlopen(req, timeout=10) as response:
-              assert isinstance(json.load(response)["events"], list)
-          '
               HEALTHY=1
 
               break
@@ -563,6 +554,15 @@ jobs:
               cat /tmp/insightflow-health.json
 
 
+              # Verify the deployed client and authenticated read path without writing test events.
+              docker exec insightflow python -c '
+          import json, os, urllib.request
+          assert os.environ["INSIGHT_CLIENT_ID"] == "text_risk_scoring_service"
+          req = urllib.request.Request("http://127.0.0.1:8000/telemetry?limit=1",
+              headers={"X-Insight-Token": os.environ["INSIGHTFLOW_TOKEN"]})
+          with urllib.request.urlopen(req, timeout=10) as response:
+              assert isinstance(json.load(response)["events"], list)
+          '
               HEALTHY=1
 
               break
