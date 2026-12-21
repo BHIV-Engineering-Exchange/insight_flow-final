@@ -13,7 +13,7 @@ try:
         AuditListResponse,
         HealthResponse
     )
-    from bucket.storage import AuditStorage
+    from bucket.storage import AuditStorage, DecisionConflict
 except ImportError:
     from models import (
         AuditEventCreate,
@@ -21,7 +21,7 @@ except ImportError:
         AuditListResponse,
         HealthResponse
     )
-    from storage import AuditStorage
+    from storage import AuditStorage, DecisionConflict
 
 logging.basicConfig(
     level=logging.INFO,
@@ -72,6 +72,30 @@ async def health():
         "status": "healthy",
         "service": "bucket"
     }
+
+
+@app.post("/telemetry")
+async def persist_telemetry(event: AuditEventCreate):
+    if not (event.identity and event.context and event.context.get("decision_id")
+            and event.context.get("client_id") == event.identity):
+        raise HTTPException(422, "Missing telemetry identity")
+    try:
+        result = await storage.store_event(event, telemetry=True)
+    except DecisionConflict:
+        raise HTTPException(409, "Decision ID already used with different payload")
+    return {"status": "success", "audit_id": result["audit_id"],
+            "replayed": result.get("replayed", False),
+            "decision_id": event.context["decision_id"], "client_id": event.identity}
+
+
+@app.get("/telemetry")
+async def lookup_telemetry(client_id: str, audit_id: Optional[str] = None,
+                           decision_id: Optional[str] = None, execution_id: Optional[str] = None,
+                           trace_id: Optional[str] = None, limit: int = Query(50, ge=1, le=100),
+                           offset: int = Query(0, ge=0)):
+    filters = dict(audit_id=audit_id, decision_id=decision_id,
+                   execution_id=execution_id, trace_id=trace_id)
+    return {"events": await storage.telemetry(client_id, filters, limit, offset)}
 
 
 @app.post("/audit", status_code=status.HTTP_201_CREATED, response_model=AuditResponse, tags=["Audit"])
