@@ -76,7 +76,7 @@ jobs:
           IMAGE_TAG: ${{ steps.vars.outputs.sha_short }}
 
         run: |
-          docker compose config
+          docker compose config --quiet
 
 
   # ============================================================
@@ -456,7 +456,7 @@ jobs:
           # Validate compose
           # ----------------------------------------------------
 
-          docker compose config
+          docker compose config --quiet
 
 
           # ----------------------------------------------------
@@ -732,7 +732,7 @@ jobs:
           # Validate compose
           # ----------------------------------------------------
 
-          docker compose config
+          docker compose config --quiet
 
 
           # ----------------------------------------------------
