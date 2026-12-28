@@ -1,0 +1,20 @@
+{
+  "missing grant": 401,
+  "schema": 422,
+  "preview": 200,
+  "receipt": {
+    "status": "ingested",
+    "decision_id": "50107bb7-634c-44cf-a996-cc071835427d",
+    "audit_id": "56358701-f666-4a3f-8970-269cf5d445d0",
+    "trace_id": "TRC-50107bb7-634c-44cf-a996-cc071835427d",
+    "decision": "ALLOW",
+    "executed": false
+  },
+  "replay": 409,
+  "bridge outage": 503,
+  "restart replay": 409,
+  "store outage": 503,
+  "recovery": 200,
+  "readback": 200,
+  "browser": "4 views, denial, preview and mobile trace lookup passed"
+}
