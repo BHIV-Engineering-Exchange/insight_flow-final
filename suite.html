@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BHIV · Insight Suite</title>
+<style>
+[hidden]{display:none!important}*{box-sizing:border-box}body{margin:0;background:#f3f5f8;color:#162640;font:15px/1.55 system-ui}
+header{background:#102342;color:white}main,.bar{max-width:1160px;margin:auto;padding:24px}
+.bar,nav,form,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.bar{justify-content:space-between}strong{font-size:20px}small{color:#546785}
+button,input,select{font:inherit;border:1px solid #ccd5e2;background:white;color:inherit;padding:9px 14px;border-radius:7px;max-width:100%}
+button{cursor:pointer}button:hover{border-color:#138477}button.active,.primary{background:#006d63;color:white;border-color:#006d63}
+nav button{background:transparent;border-color:transparent}nav{margin-bottom:24px}
+section,article{background:white;border:1px solid #dfe5ee;border-radius:12px;padding:20px;margin-bottom:16px}
+h1{font-size:32px;margin:4px 0}h2{font-size:18px;margin:0 0 12px}
+#stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:14px}
+b{display:block;font-size:28px}#list button{width:100%;text-align:left;margin:5px 0;overflow-wrap:anywhere}
+#list button span{display:inline-block;min-width:100px;font-weight:700;color:#006d63}
+#list button span.bad{color:#ab3f26}#detail{overflow-wrap:anywhere;border-left:4px solid #008778}
+#notice{color:#873615}input{min-width:0;flex:1}form{margin:10px 0}
+@media(max-width:600px){main,.bar{padding:14px}nav{gap:2px}button{padding:8px}input{flex-basis:100%}}
+</style>
+<header><div class="bar"><strong>BHIV　/　Insight Suite</strong><span id="health">Checking readiness…</span></div></header>
+<main>
+<nav aria-label="Capability"></nav>
+<small>INSIGHT OPERATIONS　 /　 Ishan Shirode</small>
+<h1 id="title"></h1>
+<form id="connect"><input type="password" aria-label="Insight token" placeholder="Insight token" autocomplete="off" required><button class="primary">Connect</button></form>
+<p id="notice" role="status"></p>
+<div id="workspace" hidden>
+<section id="intake"><h2>Synthetic intake</h2><div class="row"><button id="preview">Preview signal</button><button id="write">Test write denial</button><small>Sandbox only · No execution</small></div></section>
+<div id="stats"></div>
+<section><h2 id="records"></h2>
+<form id="search"><select aria-label="Search by"><option value="trace_id">Trace ID</option><option value="decision_id">Decision ID</option><option value="audit_id">Bucket audit ID</option></select><input placeholder="Exact identifier" aria-label="Identifier"><button>Search</button><button type="button" id="refresh">Refresh all</button></form>
+<small id="summary"></small><div id="list"></div></section>
+<article id="detail" hidden></article>
+<button id="logout">Disconnect</button>
+</div></main>
+<script>
+const el = id => document.getElementById(id)
+const views = {Flow:'Signal outcomes',Core:'Decision lifecycle',Bridge:'Enforcement history',Evidence:'Bucket records'}
+let version='?'
+let key='', events=[], view='Flow', latency=0
+for(const name of Object.keys(views)){
+ const button=document.createElement('button')
+ button.textContent=name
+ button.onclick=()=>{view=name; render()}
+ document.querySelector('nav').append(button)
+}
+function render(){
+ for(const button of document.querySelectorAll('nav button')){
+  button.classList.toggle('active',button.textContent===view)
+  button.setAttribute('aria-pressed',button.textContent===view)
+ }
+ el('title').textContent=views[view]
+ el('records').textContent=view+' · Latest 50 matches'
+ el('intake').hidden=view!=='Flow'
+ el('detail').hidden=true
+ const count=state=>events.filter(e=>e.decision===state).length
+ const traces=new Set(events.map(e=>e.trace_id).filter(Boolean))
+ const metrics={
+  Core:{Grants:events.filter(e=>e.event_type.startsWith('sandbox.')).length,Traces:traces.size,Pending:count('PENDING'),Abstained:count('ABSTAIN')},
+  Bridge:{'API version':version,Allowed:count('ALLOW'),Denied:count('DENY'),Failed:count('FAILED')},
+  Evidence:{'Audit records':events.length,Traces:traces.size,'Artifact links':events.filter(e=>e.bucket_artifact_id).length,'Read latency':latency+' ms'},
+  Flow:{Decisions:events.length,Allowed:count('ALLOW'),Denied:count('DENY'),Failed:count('FAILED'),'Read latency':latency+' ms'}
+ }[view]
+ el('stats').replaceChildren()
+ for(const [label,value] of Object.entries(metrics)){
+  const card=document.createElement('article'), num=document.createElement('b')
+  num.textContent=value
+  card.append(label,num)
+  el('stats').append(card)
+ }
+ el('summary').textContent=events.length?'Select a record to inspect its trace.':'No matching decisions.'
+ el('list').replaceChildren()
+ for(const e of events){
+  const button=document.createElement('button'), state=document.createElement('span')
+  state.textContent=e.decision
+  if(['DENY','FAILED'].includes(e.decision))state.className='bad'
+  const id={Flow:e.event_type,Core:e.decision_id,Bridge:e.event_type,Evidence:e.audit_id}[view]
+  button.append(state,id+'　 ·　'+new Date(e.timestamp).toLocaleString())
+  button.onclick=()=>{
+   const panel=el('detail')
+   panel.hidden=false
+   panel.replaceChildren()
+   const items={'Decision':e.decision_id,'Outcome':e.decision,'Trace':e.trace_id,'Bucket audit':e.audit_id,'Artifact':e.bucket_artifact_id,'Execution':e.execution_id,'Risk score':e.risk_score,'Confidence':e.confidence,'Recorded event':e.event_type,'Timestamp':e.timestamp}
+   if(e.event_type.startsWith('sandbox.'))items['Sandbox policy']='Core grant → Bridge '+e.decision+' → Flow → Bucket. Preview only. TANTRA and executor unverified.'
+   for(const [label,value] of Object.entries(items)){
+    const line=document.createElement('div')
+    line.textContent=label+' · '+(value??'Unavailable')
+    panel.append(line)
+   }
+   panel.scrollIntoView({block:'nearest'})
+  }
+  el('list').append(button)
+ }
+}
+async function ready(){
+ try{const r=await fetch('/ready'); el('health').textContent=r.ok?'Telemetry ready':'Telemetry unavailable'}
+ catch{el('health').textContent='Offline'}
+}
+async function load(message=''){
+ const current=key
+ const form=el('search')
+ const query=new URLSearchParams()
+ if(form.elements[1].value)query.set(form.elements[0].value,form.elements[1].value)
+ el('notice').textContent='Loading records…'
+ const start=performance.now()
+ ready()
+ try{
+  const r=await fetch('/telemetry?'+query,{headers:{'X-Insight-Token':key},cache:'no-store'})
+  if(!r.ok)throw Error(r.status===403?'Access denied':'Bucket unavailable')
+  const data=await r.json()
+  version=(await (await fetch('/openapi.json')).json()).info.version
+  if(current!==key)return
+  events=data.events
+  latency=Math.round(performance.now()-start)
+  el('workspace').hidden=false
+  el('connect').hidden=true
+  el('notice').textContent=message
+ }catch(error){events=[];el('notice').textContent=error.message;el('connect').hidden=false;el('workspace').hidden=true}
+ render()
+}
+el('connect').onsubmit=e=>{e.preventDefault();key=e.target.elements[0].value;e.target.reset();load()}
+el('logout').onclick=()=>location.reload()
+el('search').onsubmit=e=>{e.preventDefault();load()}
+el('refresh').onclick=()=>{el('search').reset();load()}
+for(const action of ['preview','write'])el(action).onclick=async()=>{
+ el(action).disabled=true
+ try{
+  const r=await fetch('/suite/sandbox?action='+action,{method:'POST',headers:{'X-Insight-Token':key}})
+  el('search').reset()
+  await load(r.ok?'Preview recorded.':r.status===403?'Request denied.':'Sandbox unavailable. Check dependencies.')
+ }catch{el('notice').textContent='Connection lost. Check evidence before retrying.'}
+ finally{el(action).disabled=false}
+}
+ready()
+render()
+</script></html>

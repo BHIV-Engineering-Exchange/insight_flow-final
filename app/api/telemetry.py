@@ -2,7 +2,7 @@ from hmac import compare_digest
 from uuid import uuid4
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.security import APIKeyHeader
 from pydantic import AwareDatetime, BaseModel, Field
 
@@ -95,7 +95,7 @@ class Receipt(BaseModel):
              responses={403: {"description": "Invalid token or client"},
                         409: {"description": "Conflicting decision"},
                         503: {"description": "Persistence unconfirmed"}})
-async def ingest(event: TelemetryEvent):
+async def ingest(event: TelemetryEvent, response: Response):
     if event.client_id != settings.INSIGHT_CLIENT_ID:
         raise HTTPException(403, "Client mismatch")
     audit_id = str(uuid4())
@@ -115,4 +115,5 @@ async def ingest(event: TelemetryEvent):
             or receipt.get("decision_id") != event.decision_id
             or (receipt.get("replayed") is not True and receipt["audit_id"] != audit_id)):
         raise HTTPException(503, "Bucket write unconfirmed")
+    response.headers["X-Insight-Replayed"] = "true" if receipt.get("replayed") else "false"
     return {"status": "ingested", "decision_id": event.decision_id, "audit_id": receipt["audit_id"]}
