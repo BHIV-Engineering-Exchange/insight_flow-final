@@ -16,6 +16,10 @@ logger = logging.getLogger(__name__)
 DEFAULT_DB_PATH = os.getenv("BUCKET_DB_PATH", os.path.join(os.path.dirname(__file__), "data", "bucket.db"))
 
 
+class DecisionConflict(Exception):
+    pass
+
+
 class AuditStorage:
     def __init__(self, db_path: Optional[str] = None):
         self.db_path = db_path or DEFAULT_DB_PATH
@@ -44,6 +48,10 @@ class AuditStorage:
             """)
             await db.execute("CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_events(timestamp DESC)")
             await db.execute("CREATE INDEX IF NOT EXISTS idx_audit_identity ON audit_events(identity)")
+            await db.execute("""
+                CREATE INDEX IF NOT EXISTS telemetry_decision
+                ON audit_events(identity, json_extract(context, '$.decision_id'))
+            """)
             await db.commit()
         logger.info(f"Audit database initialized at {self.db_path}")
 
@@ -51,14 +59,14 @@ class AuditStorage:
         """Executes a lightweight query to verify storage connectivity and usability."""
         try:
             async with aiosqlite.connect(self.db_path) as db:
-                async with db.execute("SELECT 1") as cursor:
+                async with db.execute("SELECT 1 FROM audit_events LIMIT 1") as cursor:
                     result = await cursor.fetchone()
-                    return result is not None and result[0] == 1
+                    return True
         except Exception as exc:
             logger.error(f"AuditStorage health check failed: {exc}")
             return False
 
-    async def store_event(self, event: AuditEventCreate) -> Dict[str, Any]:
+    async def store_event(self, event: AuditEventCreate, *, telemetry: bool = False) -> Dict[str, Any]:
         """Persists a validated audit event into SQLite storage."""
         audit_id = event.audit_id or str(uuid.uuid4())
         
@@ -81,6 +89,19 @@ class AuditStorage:
         rt_meta_str = json.dumps(event.runtime_metadata) if event.runtime_metadata is not None else "{}"
 
         async with aiosqlite.connect(self.db_path) as db:
+            if telemetry:
+                # Include earlier releases' records and serialize concurrent retries.
+                await db.execute("BEGIN IMMEDIATE")
+                async with db.execute("""
+                    SELECT audit_id, context FROM audit_events
+                    WHERE identity = ? AND json_extract(context, '$.decision_id') = ?
+                    ORDER BY created_at, audit_id LIMIT 1
+                """, (event.identity, event.context["decision_id"])) as cursor:
+                    previous = await cursor.fetchone()
+                if previous:
+                    if json.loads(previous[1]) != event.context:
+                        raise DecisionConflict()
+                    return {"audit_id": previous[0], "replayed": True}
             await db.execute("""
                 INSERT INTO audit_events (
                     audit_id, timestamp, action, decision, reason, identity,
@@ -136,6 +157,21 @@ class AuditStorage:
             "created_at": created_at
         }
         return record
+
+    async def telemetry(self, identity, filters, limit, offset):
+        clauses = ["identity = ?", "json_extract(context, '$.client_id') = ?",
+                   "json_extract(context, '$.decision_id') IS NOT NULL"]
+        args = [identity, identity]
+        for key in ("audit_id", "decision_id", "execution_id", "trace_id"):
+            if filters.get(key) is not None:
+                column = "audit_id" if key == "audit_id" else f"json_extract(context, '$.{key}')"
+                clauses.append(column + " = ?")
+                args.append(filters[key])
+        sql = ("SELECT audit_id, context FROM audit_events WHERE " + " AND ".join(clauses)
+               + " ORDER BY created_at DESC, audit_id LIMIT ? OFFSET ?")
+        async with aiosqlite.connect(self.db_path) as db:
+            async with db.execute(sql, [*args, limit, offset]) as cursor:
+                return [{**json.loads(ctx), "audit_id": aid} for aid, ctx in await cursor.fetchall()]
 
     async def get_events(self, limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
         """Retrieves paginated audit events ordered by timestamp descending."""

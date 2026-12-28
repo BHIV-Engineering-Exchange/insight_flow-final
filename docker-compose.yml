@@ -14,9 +14,11 @@ services:
 
     environment:
       - MDU_BASE_URL=http://mock_mdu:8001
+      - TELEMETRY_BUCKET_ENDPOINT=${TELEMETRY_BUCKET_ENDPOINT:-http://telemetry_bucket:9000/audit}
 
     depends_on:
       - mock_mdu
+      - telemetry_bucket
 
     restart: unless-stopped
 
@@ -30,7 +32,16 @@ services:
     expose:
       - "8001"
 
-    env_file:
-      - .env
-
     restart: unless-stopped
+
+  telemetry_bucket:
+    image: ${IMAGE_NAME}:${IMAGE_TAG}
+    command: uvicorn bucket.main:app --host 0.0.0.0 --port 9000
+    environment:
+      BUCKET_DB_PATH: /data/bucket.db
+    volumes:
+      - telemetry_data:/data
+    restart: unless-stopped
+
+volumes:
+  telemetry_data:
